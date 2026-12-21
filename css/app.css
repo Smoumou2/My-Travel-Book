@@ -1,0 +1,48 @@
+/* My Travel Book — compléments d'interface (connexion, liste, coffre-fort, urgence, cadre du carnet sur mesure) */
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--f-body,system-ui)}
+.auth{min-height:100vh;display:grid;place-items:center;padding:24px 14px}
+.auth-card{width:100%;max-width:420px;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:24px;display:flex;flex-direction:column;gap:14px;box-shadow:var(--shadow,0 10px 40px rgba(0,0,0,.08))}
+.auth-card h1{font-size:24px;margin:0}
+.auth-card label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:700;color:var(--muted)}
+.auth-brand{display:flex;gap:10px;align-items:center}
+.auth-brand small{display:block;color:var(--muted);font-size:12px}
+.inp{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:8px;padding:10px 12px;font:inherit;font-size:16px;min-height:44px}
+.btn{min-height:40px}
+.btn.google{justify-content:center;min-height:46px;font-weight:600}
+.btn.google .ico{width:18px;height:18px}
+.or{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12px}
+.or:before,.or:after{content:"";flex:1;height:1px;background:var(--line)}
+.linkish{border:0;background:none;color:var(--accent);cursor:pointer;padding:6px 0;font:inherit;min-height:36px}
+.shell-top{display:flex;align-items:center;gap:8px;padding:12px max(16px,env(safe-area-inset-left,0px));border-bottom:1px solid var(--line);background:var(--surface);position:sticky;top:0;z-index:30}
+.list-page{max-width:1100px;margin:0 auto}
+.trip-card{display:flex;flex-direction:column;gap:6px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r,12px);padding:18px;color:inherit;text-decoration:none;min-height:130px;transition:border-color .15s,transform .15s}
+.trip-card:hover,.trip-card:focus-visible{border-color:var(--accent);transform:translateY(-2px)}
+.trip-card h2{font-size:20px;margin:0}
+.trip-top{display:flex;gap:6px}
+.top-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sos-btn{color:var(--seal);border-color:var(--seal);font-weight:700}
+.ro-banner{background:var(--info-soft);color:var(--ink);padding:8px 16px;font-size:13px;border-bottom:1px solid var(--line)}
+.frame-wrap{flex:1;display:flex;min-height:0}
+.mod-frame{flex:1;width:100%;border:0;min-height:calc(100vh - 60px);height:calc(100dvh - 60px);background:var(--bg)}
+.alert.ok{background:var(--ok-soft)}
+.sos{display:flex;flex-direction:column;gap:12px}
+.sos-card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.sos-card h2{font-size:17px;margin:0}
+.sos-red{border-color:var(--seal);border-width:2px}
+.sos-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:4px 0;border-bottom:1px dashed var(--line)}
+.sos-row:last-child{border-bottom:0}
+.sos-tel{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:6px 14px;border-radius:99px;background:var(--seal);color:#fff;font-weight:800;font-size:18px;text-decoration:none;font-family:var(--f-mono,monospace)}
+.sos-tel .ico{width:18px;height:18px;stroke:currentColor}
+.sos-big{font-size:20px;font-weight:700;line-height:1.4}
+.sos-full{position:fixed;inset:0;z-index:200;background:#fff;color:#000;display:flex;flex-direction:column;justify-content:center;gap:24px;padding:28px;font-size:clamp(26px,7vw,54px);font-weight:800;line-height:1.3;overflow:auto}
+.sos-full .btn{align-self:flex-start;font-size:16px}
+.sos-page{max-width:640px;margin:0 auto}
+.vault-view{min-height:120px}
+details.card>summary{cursor:pointer;min-height:36px;display:flex;align-items:center}
+.f input[type=file]{padding:8px 0}
+.err{color:var(--crit)}
+.hide-s{display:inline}
+@media (max-width:560px){.hide-s{display:none}.auth-card{padding:18px}}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){.trip-card{transition:none}.trip-card:hover{transform:none}}
+.auth-brand .hanko,.shell-top .hanko{width:38px;height:38px;border-radius:6px;background:var(--seal);color:#fff;display:grid;place-items:center;font-weight:800;font-size:15px;line-height:1;transform:rotate(-4deg);flex:none}

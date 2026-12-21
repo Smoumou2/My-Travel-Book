@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src https://api.open-meteo.com https://archive-api.open-meteo.com; base-uri 'self'; form-action 'none'">
+<title>Carnet</title></head>
+<body>
+<script>
+/* Hôte isolé d'un carnet sur mesure : reçoit son code depuis l'application, sans accès à la session. */
+window.addEventListener("message", function onBoot(e) {
+  if (e.source !== window.parent || !e.data || e.data.mtb !== "boot" || typeof e.data.html !== "string") return;
+  window.removeEventListener("message", onBoot);
+  window.__MTB_BOOT = e.data.boot || {};
+  document.open(); document.write(e.data.html); document.close();
+});
+window.parent.postMessage({ mtb: "ready" }, "*");
+</script>
+</body></html>

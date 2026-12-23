@@ -216,7 +216,7 @@ const App = {
     w.innerHTML = '<p class="small muted" style="padding:20px">Chargement du carnet…</p>';
     const html = await App.moduleHtml();
     if (App.page !== "carnet") return;
-    if (!html) { w.innerHTML = `<div class="page"><div class="card stack"><h2>Carnet sur mesure</h2>${App.member.role === "owner" ? `<p class="small">Importe le fichier du carnet (par ex. <b>carnet-japon.html</b>), puis la sauvegarde exportée depuis l'ancien carnet.</p><div class="row"><label class="btn pri">Importer le carnet<input type="file" accept=".html,text/html" data-mod hidden></label><label class="btn">Importer une sauvegarde (.json)<input type="file" accept=".json,application/json" data-bak hidden></label></div>` : '<p class="small">Le propriétaire n\'a pas encore importé ce carnet.</p>'}</div></div>`; App.bindImports(w); return; }
+    if (!html) { w.innerHTML = `<div class="page"><div class="card stack"><h2>Carnet sur mesure</h2>${App.member.role === "owner" ? `<p class="small">Importe le fichier du carnet (par ex. <b>carnet-japon.html</b>). Pas encore de fichier ? Retourne à « Mes carnets » et ouvre « Créer ton carnet avec Claude ».</p><div class="row"><label class="btn pri">Importer le carnet<input type="file" accept=".html,text/html" data-mod hidden></label><label class="btn">Importer une sauvegarde (.json)<input type="file" accept=".json,application/json" data-bak hidden></label></div>` : '<p class="small">Le propriétaire n\'a pas encore importé ce carnet.</p>'}</div></div>`; App.bindImports(w); return; }
     const f = document.createElement("iframe");
     f.title = App.cur.title; f.className = "mod-frame";
     f.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals");
@@ -240,14 +240,17 @@ const App = {
     }
   },
   bindImports(root) {
-    const mod = $("[data-mod]", root); if (mod) mod.onchange = async () => {
-      const f = mod.files[0]; if (!f) return;
-      if (f.size > 3.9e6) return toast("Fichier trop lourd");
-      const html = await f.text();
-      if (!/^\s*<!doctype html/i.test(html) || !html.includes("MTB-MODULE")) return toast("Ce fichier n'est pas un carnet compatible");
-      try { toast("Envoi du carnet…"); await Backend.Module.set(App.cur.id, html); } catch (e) { return toast("Import refusé : " + e.message); }
-      toast("Carnet importé"); App.frame = null; App.render();
-    };
+  },
+  /* Import ou mise à jour du fichier d'un carnet sur mesure : seule la mise en page change, les données restent. */
+  async importModule(f) {
+    if (!f || !App.cur) return;
+    if (f.size > 3.9e6) return toast("Fichier trop lourd");
+    const html = await f.text();
+    if (!/^\s*<!doctype html/i.test(html) || !html.includes("MTB-MODULE")) return toast("Ce fichier n'est pas un carnet compatible");
+    const id = App.cur.id;
+    try { toast("Envoi du carnet…"); await Backend.Module.set(id, html); } catch (e) { return toast("Import refusé : " + e.message); }
+    await IDB.set("module:" + id, { html }).catch(() => {});
+    toast("Carnet mis à jour"); App.frame = null; App.page = "carnet"; App.render();
   },
   /* Import d'une sauvegarde : seules les rubriques connues, avec le bon type, sont acceptées. */
   async importBackup(file) {
@@ -287,6 +290,7 @@ const App = {
     return `<div class="shell-top"><div class="auth-brand"><span class="logo">${ic("book")}</span><b>My Travel Book</b></div><span class="spacer"></span>${Theme.button()}<button class="btn ghost" data-act="sos-local" aria-label="Mode urgence">${ic("sos")}<span class="hide-s">Urgence</span></button><button class="btn" data-act="account">${ic("users")}<span class="hide-s">${esc(name)}</span></button></div>
     <main class="page list-page">${!navigator.onLine ? `<div class="alert warn"><div><b>Hors ligne</b>Carnets déjà ouverts sur cet appareil.</div></div>` : ""}
       <div class="ph"><div><h1>Mes carnets</h1><p>Privés par défaut. Partage un carnet depuis sa rubrique Partage.</p></div>${navigator.onLine ? `<button class="btn pri" data-act="new-trip">${ic("plus")}Nouveau carnet</button>` : ""}</div>
+      ${Prompts.view()}
       ${App.trips.length ? `<p class="small muted swipe-tip">Sur téléphone : glisse un carnet vers la gauche pour le supprimer.</p>` : ""}
       <div class="grid g3">${App.trips.map(card).join("") || '<div class="card"><p class="small muted" style="margin:0">Aucun carnet pour l\'instant.</p></div>'}</div>
       ${App.trips.some(t => t._role === "owner") ? `<details class="card"><summary class="small"><b>Gérer un carnet</b> (renommer, dates, thème, supprimer)</summary><div class="stack" style="margin-top:10px">${App.trips.filter(t => t._role === "owner").map(t => `<div class="row"><span style="flex:1">${esc(t.title)}</span><button class="btn sm" data-act="edit-trip" data-id="${t.id}">${ic("edit")}Modifier</button><button class="btn sm danger" data-act="del-trip" data-id="${t.id}">${ic("del")}Supprimer</button></div>`).join("")}</div></details>` : ""}
@@ -299,7 +303,7 @@ const App = {
         <a class="btn ghost sm" href="#/">${ic("back")}Mes carnets</a>
         <div class="brand"><span class="logo">${ic("book")}</span><div><b>${esc(t.title)}</b><small>${t.start_date ? `${fD(t.start_date)} → ${fD(t.end_date)}` : roleName(App.member.role)}</small></div></div>
         <nav id="nav"></nav>
-        <div class="sync"><div id="sync-state"><span class="dot"></span>Chargement…</div>${t.template === "standard" && App.canWrite("expenses") ? `<label class="btn sm ghost">Importer une sauvegarde<input type="file" accept=".json,application/json" data-bak hidden></label><button class="btn sm ghost" data-act="export">Exporter (.json)</button>` : `<button class="btn sm ghost" data-act="export">Exporter (.json)</button>`}</div>
+        <div class="sync"><div id="sync-state"><span class="dot"></span>Chargement…</div>${t.template === "standard" && App.canWrite("expenses") ? `<label class="btn sm ghost">Importer une sauvegarde<input type="file" accept=".json,application/json" data-bak hidden></label><button class="btn sm ghost" data-act="export">Exporter (.json)</button>` : `${t.template === "sur_mesure" && App.member && App.member.role === "owner" ? `<label class="btn sm ghost">Mettre à jour le carnet (.html)<input type="file" accept=".html,text/html" data-mod hidden></label>` : ""}<button class="btn sm ghost" data-act="export">Exporter (.json)</button>`}</div>
       </aside>
       <div class="main">
         <header class="top"><button class="btn menu-btn" data-act="menu" aria-label="Ouvrir le menu">${ic("menu")}</button><b class="top-title">${esc(t.title)}</b><span class="spacer"></span>${Theme.button()}<button class="btn sos-btn" data-act="go-sos">${ic("sos")}Urgence</button></header>
@@ -426,6 +430,9 @@ function validateBackup(d, defaults) {
 window.addEventListener("message", e => App.onFrameMessage(e));
 document.addEventListener("click", e => { const b = e.target.closest("[data-del-trip]"); if (!b) return; e.preventDefault(); e.stopPropagation(); App.deleteTrip(App.trips.find(x => x.id === b.dataset.delTrip)); }, true);
 document.addEventListener("focusout", () => setTimeout(() => { if (App.pendingRender && !$(".modal-bg") && !(document.activeElement && /TEXTAREA|INPUT/.test(document.activeElement.tagName))) App.render(); }, 50));
-document.addEventListener("change", e => { if (e.target.matches("[data-bak]")) { const f = e.target.files[0]; if (f) App.importBackup(f); } });
+document.addEventListener("change", e => {
+  if (e.target.matches("[data-bak]")) { const f = e.target.files[0]; if (f) App.importBackup(f); }
+  if (e.target.matches("[data-mod]")) { const f = e.target.files[0]; e.target.value = ""; if (f) App.importModule(f); }
+});
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => {});
 App.init();

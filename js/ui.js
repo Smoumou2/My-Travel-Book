@@ -9,6 +9,7 @@ const clone = o => (o === undefined ? undefined : JSON.parse(JSON.stringify(o)))
 const safeUrl = u => { const s = String(u || "").trim(); return /^(https?:|mailto:|tel:|geo:)/i.test(s) ? esc(s) : "#"; };
 
 const ICON = {
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/>',
   cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
   wallet: '<path d="M3 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 7l12-4v4"/><circle cx="16" cy="13.5" r="1.3"/>',

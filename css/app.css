@@ -87,3 +87,8 @@ details.card>summary{cursor:pointer;min-height:36px;display:flex;align-items:cen
 @media (max-width:560px){.hide-s{display:none}.auth-card{padding:18px}}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){.trip-card{transition:none}.trip-card:hover{transform:none}}
+
+/* Textes à copier pour Claude */
+.prompts summary{cursor:pointer;min-height:44px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.prompt-box{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--surface-2);display:grid;gap:10px}
+.prompt-txt{margin:0;max-height:240px;overflow:auto;white-space:pre-wrap;word-break:break-word;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px;color:var(--ink)}

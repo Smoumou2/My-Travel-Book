@@ -128,17 +128,32 @@ const Backend = (() => {
   };
 
   const Module = {
+    /* Relit le code complet d'un carnet sur mesure. Erreur claire si des morceaux manquent. */
     async get(t) {
-      const s = await trips().doc(t).collection("module").get();
+      let s;
+      try { s = await trips().doc(t).collection("module").get(); } catch (e) { fail(e); }
       if (s.empty) return null;
-      const parts = s.docs.map(d => d.data()).filter(x => typeof x.s === "string");
-      const n = parts[0].n; if (parts.length < n) return null;
-      return s.docs.sort((a, b) => +a.id - +b.id).slice(0, n).map(d => d.data().s).join("");
+      const by = {}; s.docs.forEach(d => { const x = d.data(); if (typeof x.s === "string") by[d.id] = x; });
+      if (!by["0"]) { const e = new Error("Le début du carnet est introuvable. Importe à nouveau le fichier .html."); e.code = "mtb/module-broken"; throw e; }
+      const n = by["0"].n, out = [];
+      for (let i = 0; i < n; i++) {
+        const c = by[String(i)];
+        if (!c || c.n !== n) { const e = new Error(`Carnet incomplet (${Object.keys(by).length}/${n} morceaux). Importe à nouveau le fichier .html.`); e.code = "mtb/module-broken"; throw e; }
+        out.push(c.s);
+      }
+      return out.join("");
     },
-    async set(t, html) {
+    /* Enregistre le code en une seule opération : soit tout passe, soit rien ne change. */
+    async set(t, html, onProgress) {
       const col = trips().doc(t).collection("module"), n = Math.ceil(html.length / MOD_CHUNK);
-      const old = await col.get(); for (const d of old.docs) if (+d.id >= n) await d.ref.delete();
-      for (let i = 0; i < n; i++) await col.doc(String(i)).set({ s: html.slice(i * MOD_CHUNK, (i + 1) * MOD_CHUNK), n });
+      let old = []; try { old = (await col.get()).docs; } catch (e) { /* lecture impossible : on écrit quand même */ }
+      const batch = db.batch();
+      for (let i = 0; i < n; i++) batch.set(col.doc(String(i)), { s: html.slice(i * MOD_CHUNK, (i + 1) * MOD_CHUNK), n });
+      old.forEach(d => { if (!(+d.id < n)) batch.delete(d.ref); });
+      if (onProgress) onProgress(0.5);
+      try { await batch.commit(); } catch (e) { fail(e); }
+      const back = await Module.get(t);
+      if (back !== html) { const e = new Error("Vérification échouée après l'envoi. Réessaie avec une meilleure connexion."); e.code = "mtb/module-verify"; throw e; }
     }
   };
 

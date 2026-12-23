@@ -1,5 +1,5 @@
 /* Hors ligne : l'application (pas les données) est gardée en cache. Les données sont sur l'appareil via localStorage et IndexedDB. */
-const VERSION = "mtb-v4";
+const VERSION = "mtb-v5";
 const SHELL = ["./", "index.html", "module.html", "config.js", "manifest.webmanifest", "css/base.css", "css/app.css", "vendor/firebase-app-compat.js", "vendor/firebase-auth-compat.js", "vendor/firebase-firestore-compat.js", "vendor/gsap.min.js", "js/backend.js",
   "js/theme.js", "js/swipe.js", "js/prompts.js", "js/sync.js", "js/ui.js", "js/carnet.js", "js/urgence.js", "js/partage.js", "js/app.js", "icons/icon-192.png", "icons/icon-512.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });

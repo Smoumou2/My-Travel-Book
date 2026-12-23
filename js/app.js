@@ -200,14 +200,19 @@ const App = {
   /* ---------- carnet sur mesure (ex. carnet Japon) dans un cadre isolé ---------- */
   async moduleHtml() {
     const k = "module:" + App.cur.id, id = App.cur.id;
+    App.moduleErr = null;
     const c = await IDB.get(k).catch(() => null);
-    const fetchFresh = async () => { const html = await Backend.Module.get(id); if (html) await IDB.set(k, { html }); else await IDB.del(k); return html; };
+    const fetchFresh = async () => { const html = await Backend.Module.get(id); if (html) await IDB.set(k, { html }).catch(() => {}); else await IDB.del(k).catch(() => {}); return html; };
     if (c && c.html) {
       // Affichage immédiat depuis l'appareil ; vérification de mise à jour en arrière-plan.
       if (navigator.onLine) fetchFresh().then(h => { if (h && h !== c.html && App.cur && App.cur.id === id) { App.frame = null; if (App.page === "carnet") App.render(); } }).catch(() => {});
       return c.html;
     }
-    if (navigator.onLine) { try { return await fetchFresh(); } catch (e) { return null; } }
+    if (!navigator.onLine) { App.moduleErr = "Pas de connexion, et ce carnet n'est pas encore enregistré sur cet appareil."; return null; }
+    for (let i = 0; i < 2; i++) {
+      try { return await fetchFresh(); }
+      catch (e) { App.moduleErr = (e && e.message) || String(e); if (e && String(e.code).startsWith("mtb/")) break; await new Promise(r => setTimeout(r, 1200)); }
+    }
     return null;
   },
   async renderFrame() {
@@ -216,6 +221,7 @@ const App = {
     w.innerHTML = '<p class="small muted" style="padding:20px">Chargement du carnet…</p>';
     const html = await App.moduleHtml();
     if (App.page !== "carnet") return;
+    if (!html && App.moduleErr) { w.innerHTML = `<div class="page"><div class="card stack"><h2>Le carnet n'a pas pu s'ouvrir</h2><div class="alert crit" role="alert"><div>${esc(App.moduleErr)}</div></div><p class="small">Tes données (planning, budget, réservations…) ne sont pas touchées : elles sont enregistrées à part.</p><div class="row"><button class="btn pri" data-act="mod-retry">Réessayer</button>${App.member.role === "owner" ? `<label class="btn">Importer à nouveau le fichier .html<input type="file" accept=".html,text/html" data-mod hidden></label>` : ""}</div></div></div>`; return; }
     if (!html) { w.innerHTML = `<div class="page"><div class="card stack"><h2>Carnet sur mesure</h2>${App.member.role === "owner" ? `<p class="small">Importe le fichier du carnet (par ex. <b>carnet-japon.html</b>). Pas encore de fichier ? Retourne à « Mes carnets » et ouvre « Créer ton carnet avec Claude ».</p><div class="row"><label class="btn pri">Importer le carnet<input type="file" accept=".html,text/html" data-mod hidden></label><label class="btn">Importer une sauvegarde (.json)<input type="file" accept=".json,application/json" data-bak hidden></label></div>` : '<p class="small">Le propriétaire n\'a pas encore importé ce carnet.</p>'}</div></div>`; App.bindImports(w); return; }
     const f = document.createElement("iframe");
     f.title = App.cur.title; f.className = "mod-frame";
@@ -248,7 +254,10 @@ const App = {
     const html = await f.text();
     if (!/^\s*<!doctype html/i.test(html) || !html.includes("MTB-MODULE")) return toast("Ce fichier n'est pas un carnet compatible");
     const id = App.cur.id;
-    try { toast("Envoi du carnet…"); await Backend.Module.set(id, html); } catch (e) { return toast("Import refusé : " + e.message); }
+    App.importing = true; toast("Envoi du carnet… garde la page ouverte");
+    try { await Backend.Module.set(id, html); }
+    catch (e) { App.importing = false; App.moduleErr = "Import refusé : " + ((e && e.message) || e); toast(App.moduleErr); return; }
+    App.importing = false;
     await IDB.set("module:" + id, { html }).catch(() => {});
     toast("Carnet mis à jour"); App.frame = null; App.page = "carnet"; App.render();
   },
@@ -369,6 +378,7 @@ const App = {
     },
     "del-trip": (e, b) => confirmInline(b, "Confirmer", () => App.deleteTrip(App.trips.find(x => x.id === b.dataset.id))),
     theme: () => { Theme.cycle(); },
+    "mod-retry": () => { App.frame = null; App.render(); },
     account: () => {
       const bg = openForm("Mon compte", [{ k: "display_name", l: "Nom affiché", full: true, max: 80 }], { display_name: (App.profile && App.profile.display_name) || "" }, async v => {
         await Backend.Auth.setName(v.display_name); App.user.name = v.display_name; App.profile.display_name = v.display_name; App.route();

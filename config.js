@@ -1,3 +1,4 @@
+// Configuration Firebase de My Travel Book (ces valeurs sont publiques : la sécurité vient des règles Firestore).
 window.MTB_CONFIG = {
   firebase: {
     apiKey: "AIzaSyDuJMT_MREuDsXgnOu4VPrR7c_1KWr3308",

@@ -15,10 +15,10 @@ const AUTH_ERR = [
 ];
 const authMsg = e => { const m = ((e && e.code) || "") + " " + ((e && e.message) || String(e)); const f = AUTH_ERR.find(([r]) => r.test(m)); return f ? f[1] : m; };
 
-const PAGE_CAT = { apercu: null, planning: "planning", budget: "budget", reservations: "reservations", checklist: "checklist", notes: "notes", coffre: "coffre", urgence: null, partage: null, carnet: null };
+const PAGE_CAT = { apercu: null, planning: "planning", budget: "budget", reservations: "reservations", checklist: "checklist", notes: "notes", urgence: null, partage: null, carnet: null };
 const NAV_STD = [["Voyage", [["apercu", "Vue d'ensemble", "home"], ["planning", "Planning", "cal"], ["budget", "Budget", "wallet"], ["reservations", "Réservations", "bed"], ["checklist", "Checklist", "list"], ["notes", "Notes", "note"]]],
-  ["Sécurité", [["coffre", "Coffre-fort", "lock"], ["urgence", "Mode urgence", "sos"], ["partage", "Partage", "users"]]]];
-const NAV_CUSTOM = [["Carnet", [["carnet", "Mon carnet", "book"], ["coffre", "Coffre-fort", "lock"], ["urgence", "Mode urgence", "sos"], ["partage", "Partage", "users"]]]];
+  ["Sécurité", [["urgence", "Mode urgence", "sos"], ["partage", "Partage", "users"]]]];
+const NAV_CUSTOM = [["Carnet", [["carnet", "Mon carnet", "book"], ["urgence", "Mode urgence", "sos"], ["partage", "Partage", "users"]]]];
 
 const App = {
   sb: null, user: null, profile: null, trips: [], cur: null, member: null, sync: null, S: {}, page: "apercu", offline: false, frame: null, pendingRender: false,
@@ -30,22 +30,25 @@ const App = {
     window.addEventListener("online", () => { App.updateStatus(); if (App.cur) App.refresh(); });
     window.addEventListener("offline", () => App.updateStatus());
     if (location.hash === "#urgence") App.screen(App.viewSosLocal());
+    else { const last = JSON.parse(localStorage.getItem("mtb:lastUser") || "null"); if (last && localStorage.getItem("mtb:trips:" + last.id)) { App.user = last; App.profile = { display_name: last.name || last.email.split("@")[0] }; App.trips = JSON.parse(localStorage.getItem("mtb:trips:" + last.id)); App.route(); } }
     let first = true;
     Backend.Auth.onChange(u => {
       const was = App.user;
-      if (u && u.verified) { if (!was || was.id !== u.id) App.afterLogin(u); }
+      if (u && u.verified) { if (!was || was.id !== u.id || !App.authed) App.afterLogin(u); }
       else if (was || first) { if (was) { App.user = null; App.closeTrip(); location.hash = ""; } if (location.hash !== "#urgence") App.screen(App.viewAuth("login", App.pendingMsg)); App.pendingMsg = null; }
       first = false;
     });
   },
   async afterLogin(user) {
-    App.user = user; App.profile = { display_name: user.name || user.email.split("@")[0] };
-    if (navigator.onLine) {
-      const n = await Backend.Invites.acceptMine(user).catch(() => 0);
-      if (n > 0) toast(`${n} carnet${n > 1 ? "s" : ""} partagé${n > 1 ? "s" : ""} avec toi ajouté${n > 1 ? "s" : ""}`);
-    }
+    const already = App.user && App.user.id === user.id;
+    App.user = user; App.authed = true; App.profile = { display_name: user.name || user.email.split("@")[0] };
+    localStorage.setItem("mtb:lastUser", JSON.stringify({ id: user.id, email: user.email, name: user.name }));
     await App.loadTrips();
-    App.route();
+    if (!already || !App.cur) App.route(); else if (!location.hash.startsWith("#/t/")) App.route();
+    if (App.cur && !App.sync.subscribed) App.refresh(true);
+    if (navigator.onLine) Backend.Invites.acceptMine(user).then(async n => {
+      if (n > 0) { toast(`${n} carnet${n > 1 ? "s" : ""} partagé${n > 1 ? "s" : ""} avec toi ajouté${n > 1 ? "s" : ""}`); await App.loadTrips(); if (!App.cur) App.route(); }
+    }).catch(() => {});
   },
   async loadTrips() {
     const k = "mtb:trips:" + App.user.id;
@@ -87,7 +90,7 @@ const App = {
     App.page = page || (t.template === "standard" ? "apercu" : "carnet");
     App.screen(App.viewTrip());
     App.go(App.page, true);
-    if (navigator.onLine) await App.refresh(true);
+    if (navigator.onLine && App.authed) await App.refresh(true);
   },
   buildS() {
     const d = App.defaults(); const S = {};
@@ -101,6 +104,7 @@ const App = {
     App.S = S;
   },
   async refresh(first) {
+    if (!App.authed || !App.cur) return;
     try {
       let t;
       try { t = await Backend.Trips.get(App.cur.id, App.user.id); } catch (e) { if (e.code === "permission-denied") t = null; else throw e; }
@@ -108,10 +112,14 @@ const App = {
       const changed = t._role !== App.member.role || JSON.stringify(t._cats) !== JSON.stringify(App.member.categories);
       Object.assign(App.cur, t); App.member = { role: t._role, categories: t._cats };
       Object.assign(App.sync, { role: t._role, categories: t._cats });
-      await App.sync.pull(); await App.sync.flush();
+      const pulled = await App.sync.pull(); await App.sync.flush();
       if (first || changed) { if (App.sync.unwatch) App.sync.unwatch(); App.sync.subscribe(); }
       if (first) App.watchMembership();
-      App.buildS(); App.screen(App.viewTrip()); App.go(App.page, true);
+      App.buildS();
+      // On garde l'écran (et le carnet sur mesure déjà chargé) : seules les données changées sont transmises.
+      if (!$("#page") || changed) App.screen(App.viewTrip());
+      if (App.cur.template !== "standard" && App.frame) (pulled || []).forEach(k => App.postFrame({ mtb: "remote", key: k, v: App.sync.get(k) }));
+      App.go(App.page, true);
     } catch (e) { App.updateStatus(); }
   },
   async lostAccess() {
@@ -131,7 +139,7 @@ const App = {
     if (App.sync) App.sync.stop();
     if (App.memberCh) { App.memberCh(); App.memberCh = null; }
     App.sync = null; App.cur = null; App.member = null; App.S = {}; App.frame = null;
-    Vault.docs = []; SOS.data = null; SOS.unlocked = null; Share.people = []; Share.invites = [];
+    SOS.data = null; SOS.unlocked = null; Share.people = []; Share.invites = [];
     if (reload) { App.loadTrips().then(() => { location.hash = "#/"; App.route(); }); }
   },
   /* Enregistre une rubrique : localement tout de suite, en ligne dès que possible. */
@@ -162,7 +170,7 @@ const App = {
     const ok = App.nav().some(([, it]) => it.some(([k]) => k === page)) && App.canReadCat(PAGE_CAT[page]);
     App.page = ok ? page : App.nav()[0][1][0][0];
     if (!noHash || location.hash !== `#/t/${App.cur.id}/${App.page}`) history.replaceState(null, "", `#/t/${App.cur.id}/${App.page}`);
-    const load = { coffre: () => Vault.load(), urgence: () => SOS.load(), partage: () => Share.load() }[App.page];
+    const load = { urgence: () => SOS.load(), partage: () => Share.load() }[App.page];
     App.render();
     if (load) load().then(() => App.render()).catch(() => {});
     const sd = $(".side"); if (sd) sd.classList.remove("open");
@@ -191,11 +199,16 @@ const App = {
 
   /* ---------- carnet sur mesure (ex. carnet Japon) dans un cadre isolé ---------- */
   async moduleHtml() {
-    const k = "module:" + App.cur.id;
-    if (navigator.onLine) {
-      try { const html = await Backend.Module.get(App.cur.id); if (html) { await IDB.set(k, { html }); return html; } await IDB.del(k); return null; } catch (e) { /* hors ligne */ }
+    const k = "module:" + App.cur.id, id = App.cur.id;
+    const c = await IDB.get(k).catch(() => null);
+    const fetchFresh = async () => { const html = await Backend.Module.get(id); if (html) await IDB.set(k, { html }); else await IDB.del(k); return html; };
+    if (c && c.html) {
+      // Affichage immédiat depuis l'appareil ; vérification de mise à jour en arrière-plan.
+      if (navigator.onLine) fetchFresh().then(h => { if (h && h !== c.html && App.cur && App.cur.id === id) { App.frame = null; if (App.page === "carnet") App.render(); } }).catch(() => {});
+      return c.html;
     }
-    const c = await IDB.get(k).catch(() => null); return c ? c.html : null;
+    if (navigator.onLine) { try { return await fetchFresh(); } catch (e) { return null; } }
+    return null;
   },
   async renderFrame() {
     $("#page").hidden = true; const w = $("#frame-wrap"); w.hidden = false;
@@ -218,7 +231,7 @@ const App = {
     const m = e.data;
     if (m.mtb === "ready") {
       const data = {}; Object.keys(MTBSync.KEY_CAT).forEach(k => { const v = App.sync.get(k); if (v !== undefined) data[k] = v; });
-      App.postFrame({ mtb: "boot", html: App.frameHtml, boot: { uid: App.user.id, trip: App.cur.id, data, readonly: App.member.role === "viewer" } });
+      App.postFrame({ mtb: "boot", html: App.frameHtml, boot: { uid: App.user.id, trip: App.cur.id, data, readonly: App.member.role === "viewer", theme: Theme.get() } });
     } else if (m.mtb === "set" && typeof m.key === "string" && MTBSync.KEY_CAT[m.key]) {
       if (JSON.stringify(m.v || null).length > 3e6) return;
       if (!App.sync.set(m.key, m.v)) { if (!App._roToast || Date.now() - App._roToast > 4000) { App._roToast = Date.now(); toast("Lecture seule : modification non enregistrée"); } App.postFrame({ mtb: "remote", key: m.key, v: App.sync.get(m.key) }); }
@@ -254,7 +267,7 @@ const App = {
     return `<div class="auth"><div class="auth-card"><h1>My Travel Book</h1><div class="alert warn"><div><b>Configuration manquante</b>Colle la configuration de ton projet Firebase (Paramètres du projet &gt; Vos applications) dans le fichier <code>config.js</code>.</div></div></div></div>`;
   },
   viewAuth(mode, msg) {
-    const brand = `<div class="auth-brand"><span class="hanko">旅</span><div><b>My Travel Book</b><small>Tes carnets de voyage, privés et partageables</small></div></div>`;
+    const brand = `<div class="auth-brand"><span class="logo">${ic("book")}</span><div><b>My Travel Book</b><small>Tes carnets de voyage, privés et partageables</small></div></div>`;
     const err = msg ? `<div class="alert ${msg.ok ? "ok" : "crit"}" role="alert"><div>${esc(msg.t)}${msg.resend ? ` <button class="btn sm" data-act="resend">Renvoyer l'e-mail de vérification</button>` : ""}</div></div>` : "";
     const google = `<button class="btn google" data-act="google">${ic("google")}Continuer avec Google</button><div class="or"><span>ou</span></div>`;
     const sos = SOS.listLocal().length ? `<button class="btn ghost sm" data-act="sos-local">${ic("sos")}Mode urgence hors ligne</button>` : "";
@@ -266,29 +279,30 @@ const App = {
       forgot: `<h1>Mot de passe oublié</h1><p class="small muted" style="margin:0">Tu vas recevoir un lien pour choisir un nouveau mot de passe, puis tu reviendras te connecter ici.</p>${err}<form class="stack" data-act="forgot" novalidate><label>E-mail du compte<input class="inp" type="email" name="email" autocomplete="email" required></label><button class="btn pri" type="submit">Recevoir un lien</button></form><button class="linkish small" data-act="to-login">Retour à la connexion</button>`,
     }[mode];
     App.authMode = mode;
-    return `<main class="auth"><div class="auth-card">${brand}${f}</div></main>`;
+    return `<main class="auth"><div class="auth-theme">${Theme.button()}</div><div class="auth-card">${brand}${f}</div></main>`;
   },
   viewList() {
     const name = (App.profile && App.profile.display_name) || App.user.email || "";
-    const card = t => `<a class="trip-card" href="#/t/${t.id}"><div class="trip-top"><span class="pill ${t._role === "owner" ? "p-ok" : "p-mut"}">${roleName(t._role)}</span>${t.template === "sur_mesure" ? '<span class="pill p-mut">Sur mesure</span>' : ""}</div><h2>${esc(t.title)}</h2><p class="small muted">${t.start_date ? `${fDY(t.start_date)} → ${fDY(t.end_date)}` : "Dates à définir"}</p>${t.start_date && daysBetween(today(), t.start_date) > 0 ? `<p class="small"><b>J-${daysBetween(today(), t.start_date)}</b></p>` : ""}</a>`;
-    return `<div class="shell-top"><div class="auth-brand"><span class="hanko">旅</span><b>My Travel Book</b></div><span class="spacer"></span><button class="btn ghost" data-act="sos-local" aria-label="Mode urgence">${ic("sos")}<span class="hide-s">Urgence</span></button><button class="btn" data-act="account">${ic("users")}<span class="hide-s">${esc(name)}</span></button></div>
+    const card = t => `<a class="trip-card" href="#/t/${t.id}" data-swipe data-carnet-theme="${esc(t.theme || "neutre")}"><span class="trip-band"></span><div class="trip-top"><span class="pill ${t._role === "owner" ? "p-ok" : "p-mut"}">${roleName(t._role)}</span>${t.template === "sur_mesure" ? '<span class="pill p-mut">Sur mesure</span>' : ""}</div><h2>${esc(t.title)}</h2><p class="small muted">${t.start_date ? `${fDY(t.start_date)} → ${fDY(t.end_date)}` : "Dates à définir"}</p>${t.start_date && daysBetween(today(), t.start_date) > 0 ? `<p class="small"><b>J-${daysBetween(today(), t.start_date)}</b></p>` : ""}<button type="button" hidden data-del-trip="${t.id}" aria-label="${t._role === "owner" ? "Supprimer" : "Quitter"} ${esc(t.title)}"></button></a>`;
+    return `<div class="shell-top"><div class="auth-brand"><span class="logo">${ic("book")}</span><b>My Travel Book</b></div><span class="spacer"></span>${Theme.button()}<button class="btn ghost" data-act="sos-local" aria-label="Mode urgence">${ic("sos")}<span class="hide-s">Urgence</span></button><button class="btn" data-act="account">${ic("users")}<span class="hide-s">${esc(name)}</span></button></div>
     <main class="page list-page">${!navigator.onLine ? `<div class="alert warn"><div><b>Hors ligne</b>Carnets déjà ouverts sur cet appareil.</div></div>` : ""}
       <div class="ph"><div><h1>Mes carnets</h1><p>Privés par défaut. Partage un carnet depuis sa rubrique Partage.</p></div>${navigator.onLine ? `<button class="btn pri" data-act="new-trip">${ic("plus")}Nouveau carnet</button>` : ""}</div>
+      ${App.trips.length ? `<p class="small muted swipe-tip">Sur téléphone : glisse un carnet vers la gauche pour le supprimer.</p>` : ""}
       <div class="grid g3">${App.trips.map(card).join("") || '<div class="card"><p class="small muted" style="margin:0">Aucun carnet pour l\'instant.</p></div>'}</div>
-      ${App.trips.some(t => t._role === "owner") ? `<details class="card"><summary class="small"><b>Gérer un carnet</b> (renommer, dates, supprimer)</summary><div class="stack" style="margin-top:10px">${App.trips.filter(t => t._role === "owner").map(t => `<div class="row"><span style="flex:1">${esc(t.title)}</span><button class="btn sm" data-act="edit-trip" data-id="${t.id}">${ic("edit")}Modifier</button></div>`).join("")}</div></details>` : ""}
+      ${App.trips.some(t => t._role === "owner") ? `<details class="card"><summary class="small"><b>Gérer un carnet</b> (renommer, dates, thème, supprimer)</summary><div class="stack" style="margin-top:10px">${App.trips.filter(t => t._role === "owner").map(t => `<div class="row"><span style="flex:1">${esc(t.title)}</span><button class="btn sm" data-act="edit-trip" data-id="${t.id}">${ic("edit")}Modifier</button><button class="btn sm danger" data-act="del-trip" data-id="${t.id}">${ic("del")}Supprimer</button></div>`).join("")}</div></details>` : ""}
     </main>`;
   },
   viewTrip() {
     const t = App.cur;
-    return `<div class="app">
+    return `<div class="app" data-carnet-theme="${esc(t.theme || "neutre")}">
       <aside class="side" aria-label="Navigation du carnet">
         <a class="btn ghost sm" href="#/">${ic("back")}Mes carnets</a>
-        <div class="brand"><span class="hanko">旅</span><div><b>${esc(t.title)}</b><small>${t.start_date ? `${fD(t.start_date)} → ${fD(t.end_date)}` : roleName(App.member.role)}</small></div></div>
+        <div class="brand"><span class="logo">${ic("book")}</span><div><b>${esc(t.title)}</b><small>${t.start_date ? `${fD(t.start_date)} → ${fD(t.end_date)}` : roleName(App.member.role)}</small></div></div>
         <nav id="nav"></nav>
         <div class="sync"><div id="sync-state"><span class="dot"></span>Chargement…</div>${t.template === "standard" && App.canWrite("expenses") ? `<label class="btn sm ghost">Importer une sauvegarde<input type="file" accept=".json,application/json" data-bak hidden></label><button class="btn sm ghost" data-act="export">Exporter (.json)</button>` : `<button class="btn sm ghost" data-act="export">Exporter (.json)</button>`}</div>
       </aside>
       <div class="main">
-        <header class="top"><button class="btn menu-btn" data-act="menu" aria-label="Ouvrir le menu">${ic("menu")}</button><b class="top-title">${esc(t.title)}</b><span class="spacer"></span><button class="btn sos-btn" data-act="go-sos">${ic("sos")}Urgence</button></header>
+        <header class="top"><button class="btn menu-btn" data-act="menu" aria-label="Ouvrir le menu">${ic("menu")}</button><b class="top-title">${esc(t.title)}</b><span class="spacer"></span>${Theme.button()}<button class="btn sos-btn" data-act="go-sos">${ic("sos")}Urgence</button></header>
         <div id="ro-banner" class="ro-banner" hidden></div>
         <main class="page" id="page"></main>
         <div id="frame-wrap" class="frame-wrap" hidden></div>
@@ -334,22 +348,23 @@ const App = {
       catch (x) { toast("Code incorrect"); }
     },
     "new-trip": () => openForm("Nouveau carnet", [{ k: "title", l: "Nom du voyage", full: true, req: true, max: 120 }, { k: "start_date", l: "Début", t: "date" }, { k: "end_date", l: "Fin", t: "date" },
-      { k: "template", l: "Type", t: "select", full: true, o: [["standard", "Carnet standard (planning, budget, checklist…)"], ["sur_mesure", "Carnet sur mesure (importer un fichier de carnet)"]] }], { template: "standard" }, async v => {
+      { k: "template", l: "Type", t: "select", full: true, o: [["standard", "Carnet standard (planning, budget, checklist…)"], ["sur_mesure", "Carnet sur mesure (importer un fichier de carnet)"]] },
+      { k: "theme", l: "Thème du carnet", t: "select", full: true, o: THEMES.map(x => [x[0], x[1]]) }], { template: "standard", theme: "neutre" }, async v => {
       if (v.start_date && v.end_date && v.end_date < v.start_date) throw new Error("La fin est avant le début.");
       const id = await Backend.Trips.create(App.user, v);
       await App.loadTrips(); location.hash = "#/t/" + id;
     }, null, { ok: "Créer" }),
     "edit-trip": (e, b) => {
       const t = App.trips.find(x => x.id === b.dataset.id);
-      openForm("Modifier le carnet", [{ k: "title", l: "Nom", full: true, req: true, max: 120 }, { k: "start_date", l: "Début", t: "date" }, { k: "end_date", l: "Fin", t: "date" }], t, async v => {
+      openForm("Modifier le carnet", [{ k: "title", l: "Nom", full: true, req: true, max: 120 }, { k: "start_date", l: "Début", t: "date" }, { k: "end_date", l: "Fin", t: "date" },
+        { k: "theme", l: "Thème du carnet", t: "select", full: true, o: THEMES.map(x => [x[0], x[1]]) }], Object.assign({ theme: "neutre" }, t), async v => {
         if (v.start_date && v.end_date && v.end_date < v.start_date) throw new Error("La fin est avant le début.");
-        await Backend.Trips.update(t.id, { title: v.title, start_date: v.start_date || null, end_date: v.end_date || null });
+        await Backend.Trips.update(t.id, { title: v.title, start_date: v.start_date || null, end_date: v.end_date || null, theme: v.theme });
         await App.loadTrips(); App.route();
-      }, async () => {
-        try { toast("Suppression…"); await Backend.Trips.remove(t.id); } catch (e) { toast("Suppression refusée"); return; }
-        await IDB.del("module:" + t.id); await App.loadTrips(); App.route(); toast("Carnet supprimé");
-      });
+      }, () => App.deleteTrip(t));
     },
+    "del-trip": (e, b) => confirmInline(b, "Confirmer", () => App.deleteTrip(App.trips.find(x => x.id === b.dataset.id))),
+    theme: () => { Theme.cycle(); },
     account: () => {
       const bg = openForm("Mon compte", [{ k: "display_name", l: "Nom affiché", full: true, max: 80 }], { display_name: (App.profile && App.profile.display_name) || "" }, async v => {
         await Backend.Auth.setName(v.display_name); App.user.name = v.display_name; App.profile.display_name = v.display_name; App.route();
@@ -360,6 +375,18 @@ const App = {
     menu: () => { const sd = $(".side"); if (sd) sd.classList.toggle("open"); },
     "go-sos": () => App.go("urgence"),
     export: () => { const data = JSON.stringify(Object.fromEntries(Object.keys(MTBSync.KEY_CAT).filter(k => App.sync.get(k) !== undefined).map(k => [k, App.sync.get(k)])), null, 1); downloadBlob(new Blob([data], { type: "application/json" }), `${App.cur.title.replace(/[^\p{L}\p{N} _-]/gu, "").slice(0, 60)} sauvegarde ${today()}.json`); }
+  },
+  async deleteTrip(t) {
+    if (!t) return;
+    try {
+      if (t._role === "owner") { toast("Suppression…"); await Backend.Trips.remove(t.id, Object.keys(t.members || {})); }
+      else await Backend.Members.remove(t.id, App.user.id);
+    } catch (e) { toast((t._role === "owner" ? "Suppression" : "Départ") + " refusé : " + (e.code === "unavailable" ? "pas de connexion" : (e.code || e.message))); return; }
+    await IDB.del("module:" + t.id).catch(() => {});
+    for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k && k.includes(t.id)) localStorage.removeItem(k); }
+    App.trips = App.trips.filter(x => x.id !== t.id);
+    await App.loadTrips(); if (location.hash.includes(t.id)) location.hash = "#/"; App.route();
+    toast(t._role === "owner" ? "Carnet supprimé" : "Tu as quitté le carnet");
   },
   busy(f, on) { $$("button,input", f).forEach(x => x.disabled = on); },
   async logout(scope, wipe) {
@@ -397,6 +424,7 @@ function validateBackup(d, defaults) {
 }
 
 window.addEventListener("message", e => App.onFrameMessage(e));
+document.addEventListener("click", e => { const b = e.target.closest("[data-del-trip]"); if (!b) return; e.preventDefault(); e.stopPropagation(); App.deleteTrip(App.trips.find(x => x.id === b.dataset.delTrip)); }, true);
 document.addEventListener("focusout", () => setTimeout(() => { if (App.pendingRender && !$(".modal-bg") && !(document.activeElement && /TEXTAREA|INPUT/.test(document.activeElement.tagName))) App.render(); }, 50));
 document.addEventListener("change", e => { if (e.target.matches("[data-bak]")) { const f = e.target.files[0]; if (f) App.importBackup(f); } });
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => {});

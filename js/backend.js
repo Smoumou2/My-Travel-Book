@@ -3,7 +3,6 @@
 const Backend = (() => {
   const CFG = window.MTB_CONFIG || {};
   let fb = null, auth = null, db = null;
-  const CHUNK = 900000;          // octets par morceau de fichier (limite Firestore : 1 Mo par document)
   const MOD_CHUNK = 300000;      // caractères par morceau du code d'un carnet sur mesure
   const now = () => firebase.firestore.FieldValue.serverTimestamp();
   const lower = s => String(s || "").trim().toLowerCase();
@@ -57,17 +56,19 @@ const Backend = (() => {
     async get(id, uid) { const s = await trips().doc(id).get(); return s.exists ? tripOf(s, uid) : null; },
     async create(u, v) {
       const ref = trips().doc();
-      await ref.set({ title: v.title, template: v.template, start_date: v.start_date || null, end_date: v.end_date || null, owner_id: u.id,
+      await ref.set({ title: v.title, template: v.template, theme: v.theme || "neutre", start_date: v.start_date || null, end_date: v.end_date || null, owner_id: u.id,
         members: { [u.id]: { role: "owner", cats: [], name: (u.name || u.email.split("@")[0]).slice(0, 80), email: u.email } }, memberIds: [u.id], created_at: Date.now() });
       return ref.id;
     },
     update: (id, patch) => trips().doc(id).update(patch),
     /* Suppression complète : Firestore n'efface pas les sous-collections tout seul. */
-    async remove(id) {
+    async remove(id, memberIds) {
       const ref = trips().doc(id);
-      for (const sub of ["sections", "invites", "sos", "module"]) { const s = await ref.collection(sub).get(); for (const d of s.docs) await d.ref.delete().catch(() => {}); }
-      const v = await ref.collection("vault").get();
-      for (const d of v.docs) { const c = await d.ref.collection("chunks").get(); for (const x of c.docs) await x.ref.delete(); await d.ref.delete(); }
+      const wipe = async sub => { try { const s = await ref.collection(sub).get(); await Promise.all(s.docs.map(d => d.ref.delete().catch(() => {}))); } catch (e) { /* sous-collection illisible : ignorée */ } };
+      await Promise.all(["sections", "invites", "module"].map(wipe));
+      // Fiches d'urgence : personnelles, donc illisibles même pour le propriétaire. On les supprime par identifiant de membre.
+      await Promise.all((memberIds || []).map(u => ref.collection("sos").doc(u).delete().catch(() => {})));
+      try { const v = await ref.collection("vault").get(); for (const d of v.docs) { const c = await d.ref.collection("chunks").get().catch(() => ({ docs: [] })); await Promise.all(c.docs.map(x => x.ref.delete().catch(() => {}))); await d.ref.delete().catch(() => {}); } } catch (e) {}
       await ref.delete();
     },
     watch(id, uid, cb) { return trips().doc(id).onSnapshot(s => cb(s.exists ? tripOf(s, uid) : null), () => cb(null)); }
@@ -120,39 +121,6 @@ const Backend = (() => {
     remove: (t, uid) => trips().doc(t).update({ ["members." + uid]: firebase.firestore.FieldValue.delete(), memberIds: firebase.firestore.FieldValue.arrayRemove(uid) })
   };
 
-  const Vault = {
-    col: t => trips().doc(t).collection("vault"),
-    async list(t, uid, isOwner, canCoffre) {
-      // Les règles ne filtrent pas : on demande uniquement ce qui est autorisé.
-      const q = [];
-      if (isOwner) q.push(Vault.col(t).get());
-      else { q.push(Vault.col(t).where("owner_id", "==", uid).get()); if (canCoffre) q.push(Vault.col(t).where("shared", "==", true).get()); }
-      const res = await Promise.all(q), map = new Map();
-      res.forEach(s => s.docs.forEach(d => map.set(d.id, Object.assign({ id: d.id }, d.data()))));
-      return [...map.values()].filter(d => d.complete).sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
-    },
-    async upload(t, uid, meta, file, onProgress) {
-      const ref = Vault.col(t).doc(), n = Math.ceil(file.size / CHUNK);
-      await ref.set(Object.assign({}, meta, { owner_id: uid, size: file.size, chunks: n, complete: false, created_at: Date.now() }));
-      try {
-        for (let i = 0; i < n; i++) {
-          const buf = new Uint8Array(await file.slice(i * CHUNK, (i + 1) * CHUNK).arrayBuffer());
-          await ref.collection("chunks").doc(String(i)).set({ b: firebase.firestore.Blob.fromUint8Array(buf) });
-          if (onProgress) onProgress((i + 1) / n);
-        }
-        await ref.update({ complete: true });
-      } catch (e) { await Vault.remove(t, { id: ref.id, chunks: n }).catch(() => {}); throw e; }
-      const s = await ref.get(); return Object.assign({ id: ref.id }, s.data());
-    },
-    async download(t, d) {
-      const parts = [];
-      for (let i = 0; i < d.chunks; i++) { const s = await Vault.col(t).doc(d.id).collection("chunks").doc(String(i)).get(); if (!s.exists) throw new Error("Fichier incomplet"); parts.push(s.data().b.toUint8Array()); }
-      return new Blob(parts, { type: d.mime });
-    },
-    update: (t, id, patch) => Vault.col(t).doc(id).update(patch),
-    async remove(t, d) { for (let i = 0; i < (d.chunks || 12); i++) await Vault.col(t).doc(d.id).collection("chunks").doc(String(i)).delete().catch(() => {}); await Vault.col(t).doc(d.id).delete(); }
-  };
-
   const Sos = {
     ref: (t, uid) => trips().doc(t).collection("sos").doc(uid),
     async get(t, uid) { const s = await Sos.ref(t, uid).get(); return s.exists ? JSON.parse(s.data().json) : null; },
@@ -174,5 +142,5 @@ const Backend = (() => {
     }
   };
 
-  return { init, Auth, Trips, Sections, Invites, Members, Vault, Sos, Module, get ready() { return !!fb; } };
+  return { init, Auth, Trips, Sections, Invites, Members, Sos, Module, get ready() { return !!fb; } };
 })();

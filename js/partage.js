@@ -1,6 +1,6 @@
 /* My Travel Book — partage d'un carnet : invitations, rôles, rubriques accessibles, révocation. */
 "use strict";
-const CATS = [["planning", "Planning"], ["budget", "Budget"], ["reservations", "Réservations"], ["checklist", "Checklist"], ["notes", "Notes"], ["decouvertes", "Découvertes (carnet sur mesure)"], ["coffre", "Coffre-fort (documents partagés)"]];
+const CATS = [["planning", "Planning"], ["budget", "Budget"], ["reservations", "Réservations"], ["checklist", "Checklist"], ["notes", "Notes"], ["decouvertes", "Découvertes (carnet sur mesure)"]];
 const ROLES = [["editor", "Collaborateur (peut modifier)"], ["viewer", "Lecteur (consultation)"]];
 const roleName = r => ({ owner: "Propriétaire", editor: "Collaborateur", viewer: "Lecteur" }[r] || r);
 const Share = {
@@ -19,7 +19,7 @@ const Share = {
 STD_PAGES.partage = () => {
   const own = App.member.role === "owner";
   if (!navigator.onLine) return `${head("Partage", "")}<div class="alert warn"><div><b>Hors ligne</b>Le partage nécessite une connexion.</div></div>`;
-  return `${head("Partage", own ? "Invite des personnes et choisis ce qu'elles voient. Les documents privés du coffre-fort ne sont jamais partagés." : "Personnes qui ont accès à ce carnet.", own ? `<button class="btn pri" data-invite>${ic("plus")}Inviter</button>` : "")}
+  return `${head("Partage", own ? "Invite des personnes et choisis ce qu'elles voient." : "Personnes qui ont accès à ce carnet.", own ? `<button class="btn pri" data-invite>${ic("plus")}Inviter</button>` : "")}
   <div class="card"><h2>Membres</h2><div class="stack">${Share.people.map(p => `<div class="todo" style="grid-template-columns:1fr auto"><div><b>${esc(p.display_name || "Membre")}</b>${p.user_id === App.user.id ? " <span class='small muted'>(toi)</span>" : ""} <span class="pill ${p.role === "owner" ? "p-ok" : "p-mut"}">${roleName(p.role)}</span>${p.email ? `<div class="small muted">${esc(p.email)}</div>` : ""}${p.role !== "owner" ? `<div class="small">Rubriques : ${p.categories.length ? p.categories.map(c => esc((CATS.find(x => x[0] === c) || [, c])[1])).join(", ") : "aucune"}</div>` : ""}</div>
     <div class="row" style="gap:4px">${own && p.role !== "owner" ? `<button class="btn sm" data-perm="${p.user_id}">Droits</button><button class="btn sm danger" data-revoke="${p.user_id}">Retirer</button>` : ""}${!own && p.user_id === App.user.id ? `<button class="btn sm danger" data-leave>Quitter ce carnet</button>` : ""}</div></div>`).join("")}</div></div>
   ${own ? `<div class="card"><h2>Invitations en attente</h2>${Share.invites.length ? Share.invites.map(i => `<div class="todo" style="grid-template-columns:1fr auto"><div><b>${esc(i.email)}</b> <span class="pill p-mut">${roleName(i.role)}</span><div class="small">Rubriques : ${i.categories.map(c => esc((CATS.find(x => x[0] === c) || [, c])[1])).join(", ") || "aucune"}</div></div><button class="btn sm" data-uninvite="${i.id}">Annuler</button></div>`).join("") : '<p class="small muted">Aucune.</p>'}

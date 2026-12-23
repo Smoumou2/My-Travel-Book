@@ -30,7 +30,10 @@ const ICON = {
   cloud: '<path d="M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9a4.5 4.5 0 0 0 1 9z"/>',
   offline: '<path d="M3 3l18 18M7 18h10M17.5 10A6 6 0 0 0 9 6.3M6 9a4.5 4.5 0 0 0 1 9"/>',
   gps: '<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="7"/>',
-  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>',
+  auto: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18" /><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
   google: '<path d="M21 12.2c0-.7-.1-1.3-.2-1.9H12v3.6h5a4.3 4.3 0 0 1-1.9 2.8v2.3h3A9 9 0 0 0 21 12.2z"/><path d="M12 21a8.9 8.9 0 0 0 6.1-2.2l-3-2.3a5.6 5.6 0 0 1-8.3-2.9H3.7v2.4A9 9 0 0 0 12 21z"/><path d="M6.8 13.6a5.4 5.4 0 0 1 0-3.4V7.8H3.7a9 9 0 0 0 0 8.2z"/><path d="M12 6.6a4.9 4.9 0 0 1 3.4 1.3L18 5.3A8.7 8.7 0 0 0 12 3a9 9 0 0 0-8.3 4.8l3.1 2.4A5.4 5.4 0 0 1 12 6.6z"/>'
 };
 const ic = (k, cls = "ico") => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICON[k] || ""}</svg>`;
@@ -93,8 +96,11 @@ function openForm(title, fields, vals, onSave, onDelete, opts = {}) {
     const miss = fields.find(f => f.req && (out[f.k] === "" || out[f.k] == null));
     const err = $(".err", bg);
     if (miss) { err.hidden = false; err.textContent = `« ${miss.l} » est obligatoire.`; return; }
-    try { const r = await onSave(out); if (r === false) return; close(); }
-    catch (x) { err.hidden = false; err.textContent = x.message || String(x); }
+    const sub = $("button[type=submit]", bg);
+    if (sub.disabled) return;          // évite les doubles envois (et les carnets en double)
+    sub.disabled = true;
+    try { const r = await onSave(out); if (r === false) { sub.disabled = false; return; } close(); }
+    catch (x) { sub.disabled = false; err.hidden = false; err.textContent = x.message || String(x); }
   };
   setTimeout(() => { const first = $("input,select,textarea", bg); first && first.focus(); }, 30);
   return bg;
@@ -141,3 +147,21 @@ const Crypto = {
     return JSON.parse(new TextDecoder().decode(pt));
   }
 };
+
+/* Thèmes de carnet (couleur principale). La liste est ouverte : on pourra en ajouter. */
+const THEMES = [["neutre", "Neutre (ardoise)"], ["ocean", "Océan"], ["foret", "Forêt"], ["sakura", "Sakura"], ["desert", "Désert"], ["nuit", "Nuit violette"], ["japon", "Japon (indigo et vermillon)"]];
+/* Mode clair / sombre : suit le système par défaut, bouton pour forcer. */
+const Theme = {
+  get() { try { const t = localStorage.getItem("mtb:theme"); return t === "light" || t === "dark" ? t : "auto"; } catch (e) { return "auto"; } },
+  apply(t) {
+    const r = document.documentElement;
+    if (t === "auto") delete r.dataset.theme; else r.dataset.theme = t;
+    const dark = t === "dark" || (t === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
+    const m = document.querySelector('meta[name="theme-color"]'); if (m) m.content = dark ? "#11151c" : "#f5f6f8";
+  },
+  set(t) { try { localStorage.setItem("mtb:theme", t); } catch (e) {} Theme.apply(t); $$("[data-act=theme]").forEach(b => b.outerHTML = Theme.button()); $$("[data-act=theme]").forEach(b => b.onclick = () => Theme.cycle()); if (typeof App !== "undefined" && App.postFrame) App.postFrame({ mtb: "theme", v: t }); },
+  cycle() { const order = ["auto", "light", "dark"]; Theme.set(order[(order.indexOf(Theme.get()) + 1) % 3]); toast({ auto: "Thème : comme l'appareil", light: "Thème : clair", dark: "Thème : sombre" }[Theme.get()]); },
+  button() { const t = Theme.get(); const lab = { auto: "Auto", light: "Clair", dark: "Sombre" }[t]; return `<button class="btn ghost theme-btn" data-act="theme" aria-label="Thème : ${lab}. Changer">${ic({ auto: "auto", light: "sun", dark: "moon" }[t])}<span class="hide-s">${lab}</span></button>`; }
+};
+Theme.apply(Theme.get());
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => Theme.apply(Theme.get()));

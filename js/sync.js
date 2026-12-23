@@ -166,6 +166,7 @@
     /* Temps réel : applique les modifications des autres membres. */
     subscribe() {
       if (!this.api.watch) return;
+      this.subscribed = true;
       this.unwatch = this.api.watch(this.readableKeys(), row => {
         if (!row || !KEY_CAT[row.key]) return;
         if ((this.ver[row.key] || 0) >= row.version) return;

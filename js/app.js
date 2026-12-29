@@ -51,25 +51,44 @@ const App = {
     }).catch(() => {});
   },
   async loadTrips() {
-    const k = "mtb:trips:" + App.user.id;
+    const k = "mtb:trips:" + App.user.id; App._listAt = Date.now();
     if (navigator.onLine) {
       try {
         App.trips = (await Backend.Trips.listMine(App.user.id)).sort((a, b) => (a.start_date || "9").localeCompare(b.start_date || "9"));
         localStorage.setItem(k, JSON.stringify(App.trips));
+        await Community.loadFollows().catch(() => {});
+        await Promise.all(App.trips.filter(t => t._role === "owner").map(t => Backend.Requests.list(t.id).then(l => { t._req = l.length; }).catch(() => {})));
         // Carnets retirés : efface leurs données de cet utilisateur sur l'appareil.
         for (let i = localStorage.length - 1; i >= 0; i--) { const key = localStorage.key(i); const m = key && key.match(/^mtb:(trip|vault):([^:]+):(.+)$/); if (m && m[3] === App.user.id && !App.trips.some(t => t.id === m[2])) localStorage.removeItem(key); }
         return;
       } catch (e) { /* hors ligne : liste en cache */ }
     }
     App.trips = JSON.parse(localStorage.getItem(k) || "[]");
+    App.followed = JSON.parse(localStorage.getItem("mtb:follows:" + App.user.id) || "[]");
+  },
+  /* Liste des carnets : mise à jour discrète (demandes reçues, carnets partagés, suivis). */
+  async refreshList() {
+    if (!App.authed || !navigator.onLine || Date.now() - (App._listAt || 0) < 15000) return;
+    App._listAt = Date.now();
+    await App.loadTrips();
+    if (!/^#\/?$/.test(location.hash || "#/") || App.cur || $(".modal-bg")) return;
+    App.screen(App.viewList());
   },
   route() {
     if (!App.user) return;
     const m = location.hash.match(/^#\/t\/([A-Za-z0-9]{10,40})(?:\/(\w+))?/);
     if (location.hash === "#urgence") return App.screen(App.viewSosLocal());
-    if (!m) { App.closeTrip(); return App.screen(App.viewList()); }
+    const needsServer = location.hash === "#/decouvrir" || location.hash.startsWith("#/join/") || (m && !App.trips.some(x => x.id === m[1]));
+    if (needsServer && !App.authed) return; // attend la connexion (démarrage rapide depuis le cache)
+    if (location.hash === "#/decouvrir") { App.closeTrip(); return Community.showDiscover(); }
+    const j = location.hash.match(/^#\/join\/([A-Za-z0-9]{10,40})/);
+    if (j) { App.closeTrip(); return Community.showJoin(j[1]); }
+    if (!m) { App.closeTrip(); App.screen(App.viewList()); return App.refreshList(); }
     const t = App.trips.find(x => x.id === m[1]);
-    if (!t) { location.hash = "#/"; return; }
+    if (!t) {
+      if (App.cur && App.cur._guest && App.cur.id === m[1]) return App.go(m[2] || App.page, true);
+      return App.openGuest(m[1], m[2]);
+    }
     if (!App.cur || App.cur.id !== t.id) return App.openTrip(t, m[2]);
     App.go(m[2] || App.page, true);
   },
@@ -79,13 +98,22 @@ const App = {
   canWriteCat: c => App.member && (App.member.role === "owner" || (App.member.role === "editor" && App.member.categories.includes(c))),
   canWrite: key => App.sync && App.sync.canWrite(key),
   defaults() { return App.cur.template === "standard" ? STD_DEFAULTS() : {}; },
+  /* Carnet public d'un autre voyageur : lecture seule, rubriques ouvertes uniquement. */
+  guestTrip: p => ({ id: p.id, title: p.title, template: p.template, theme: p.theme, start_date: p.start_date, end_date: p.end_date, owner_name: p.owner_name, summary: p.summary, _role: "viewer", _cats: p.cats || [], _guest: true }),
+  async openGuest(id, page) {
+    if (!navigator.onLine) { toast("Connexion nécessaire pour consulter un carnet public"); location.hash = "#/"; return; }
+    let p = null; try { p = await Backend.Public.get(id); } catch (e) { /* refus = pas public */ }
+    if (!p) { toast("Ce carnet est privé. Demande un lien d'invitation à son propriétaire."); location.hash = "#/"; return; }
+    if (!location.hash.includes(id)) return;
+    return App.openTrip(App.guestTrip(p), page);
+  },
   async openTrip(t, page) {
     App.closeTrip();
     App.cur = t; App.member = { role: t._role, categories: t._cats || [] };
     const tid = t.id, me = App.user.id;
     App.sync = new MTBSync.TripSync({ api: { pull: keys => Backend.Sections.pull(tid, keys), save: (k, d, b) => Backend.Sections.save(tid, k, d, b, me), watch: (keys, cb) => Backend.Sections.watch(tid, keys, cb) }, tripId: t.id, userId: App.user.id, role: App.member.role, categories: App.member.categories,
       onRemote: (k, v, kind) => App.onRemote(k, v, kind), onState: () => App.updateStatus(),
-      checkWrite: async k => { const f = await Backend.Trips.get(tid, me).catch(e => { if (e.code === "permission-denied") return false; throw e; }); if (!f || !f._role) return false; const c = MTBSync.KEY_CAT[k]; return f._role === "owner" || (f._role === "editor" && (c === "commun" || f._cats.includes(c))); } });
+      checkWrite: async k => { if (t._guest) return false; const f = await Backend.Trips.get(tid, me).catch(e => { if (e.code === "permission-denied") return false; throw e; }); if (!f || !f._role) return false; const c = MTBSync.KEY_CAT[k]; return f._role === "owner" || (f._role === "editor" && (c === "commun" || f._cats.includes(c))); } });
     App.buildS();
     App.page = page || (t.template === "standard" ? "apercu" : "carnet");
     App.screen(App.viewTrip());
@@ -107,14 +135,15 @@ const App = {
     if (!App.authed || !App.cur) return;
     try {
       let t;
-      try { t = await Backend.Trips.get(App.cur.id, App.user.id); } catch (e) { if (e.code === "permission-denied") t = null; else throw e; }
+      if (App.cur._guest) { const p = await Backend.Public.get(App.cur.id).catch(e => { if (e.code === "permission-denied") return null; throw e; }); t = p ? App.guestTrip(p) : null; }
+      else try { t = await Backend.Trips.get(App.cur.id, App.user.id); } catch (e) { if (e.code === "permission-denied") t = null; else throw e; }
       if (!t || !t._role) return App.lostAccess();
       const changed = t._role !== App.member.role || JSON.stringify(t._cats) !== JSON.stringify(App.member.categories);
       Object.assign(App.cur, t); App.member = { role: t._role, categories: t._cats };
       Object.assign(App.sync, { role: t._role, categories: t._cats });
       const pulled = await App.sync.pull(); await App.sync.flush();
       if (first || changed) { if (App.sync.unwatch) App.sync.unwatch(); App.sync.subscribe(); }
-      if (first) App.watchMembership();
+      if (first && !App.cur._guest) App.watchMembership();
       App.buildS();
       // On garde l'écran (et le carnet sur mesure déjà chargé) : seules les données changées sont transmises.
       if (!$("#page") || changed) App.screen(App.viewTrip());
@@ -124,7 +153,8 @@ const App = {
   },
   async lostAccess() {
     if (App.sync) App.sync.forget();
-    App.closeTrip(); await App.loadTrips(); toast("Ton accès à ce carnet a été retiré"); location.hash = "#/"; App.route();
+    const guest = App.cur && App.cur._guest;
+    App.closeTrip(); await App.loadTrips(); toast(guest ? "Ce carnet n'est plus public" : "Ton accès à ce carnet a été retiré"); location.hash = "#/"; App.route();
   },
   watchMembership() {
     const id = App.cur.id;
@@ -167,7 +197,7 @@ const App = {
   bindScreen() { $$("[data-act]").forEach(b => { const f = App.actions[b.dataset.act]; if (f) b.addEventListener(b.tagName === "FORM" ? "submit" : "click", e => { e.preventDefault(); f(e, b); }); }); },
   nav() { return App.cur.template === "standard" ? NAV_STD : NAV_CUSTOM; },
   go(page, noHash) {
-    const ok = App.nav().some(([, it]) => it.some(([k]) => k === page)) && App.canReadCat(PAGE_CAT[page]);
+    const ok = App.nav().some(([, it]) => it.some(([k]) => k === page)) && App.canReadCat(PAGE_CAT[page]) && !(App.cur._guest && page === "urgence");
     App.page = ok ? page : App.nav()[0][1][0][0];
     if (!noHash || location.hash !== `#/t/${App.cur.id}/${App.page}`) history.replaceState(null, "", `#/t/${App.cur.id}/${App.page}`);
     const load = { urgence: () => SOS.load(), partage: () => Share.load() }[App.page];
@@ -178,10 +208,14 @@ const App = {
   render() {
     if (!App.cur || !$("#page")) return;
     App.pendingRender = false;
-    $("#nav").innerHTML = App.nav().map(([g, items]) => `<div class="navg"><span>${esc(g)}</span>${items.filter(([k]) => App.canReadCat(PAGE_CAT[k])).map(([k, l, i]) => `<button class="navb ${App.page === k ? "on" : ""}" data-go="${k}" ${App.page === k ? 'aria-current="page"' : ""}>${ic(i)}${esc(l)}</button>`).join("")}</div>`).join("");
+    $("#nav").innerHTML = App.nav().map(([g, items]) => `<div class="navg"><span>${esc(g)}</span>${items.filter(([k]) => App.canReadCat(PAGE_CAT[k]) && !(App.cur._guest && k === "urgence")).map(([k, l, i]) => `<button class="navb ${App.page === k ? "on" : ""}" data-go="${k}" ${App.page === k ? 'aria-current="page"' : ""}>${ic(i)}${esc(l)}${k === "partage" && App.cur._req ? ` <span class="pill p-warn" aria-label="${App.cur._req} demande(s) d'accès">${App.cur._req}</span>` : ""}</button>`).join("")}</div>`).join("");
     $$("#nav [data-go]").forEach(b => b.onclick = () => App.go(b.dataset.go));
     $("#ro-banner").hidden = App.member.role !== "viewer";
-    $("#ro-banner").textContent = "Tu consultes ce carnet en lecture seule.";
+    if (App.cur._guest) {
+      const fol = (App.follows || []).includes(App.cur.id);
+      $("#ro-banner").innerHTML = `<span>Carnet public de <b>${esc(App.cur.owner_name || "un voyageur")}</b> · lecture seule</span><span class="row" style="gap:6px"><button class="btn sm ${fol ? "" : "pri"}" data-act="follow" data-id="${App.cur.id}">${fol ? `${ic("check")}Suivi` : `${ic("plus")}Suivre`}</button><a class="btn sm" href="#/join/${App.cur.id}">Demander à participer</a></span>`;
+      $$("#ro-banner [data-act]").forEach(b => b.onclick = e => { e.preventDefault(); App.actions[b.dataset.act](e, b); });
+    } else $("#ro-banner").textContent = "Tu consultes ce carnet en lecture seule.";
     if (App.page === "carnet") return App.renderFrame();
     $("#frame-wrap").hidden = true; $("#page").hidden = false;
     const P = STD_PAGES[App.page];
@@ -295,13 +329,14 @@ const App = {
   },
   viewList() {
     const name = (App.profile && App.profile.display_name) || App.user.email || "";
-    const card = t => `<a class="trip-card" href="#/t/${t.id}" data-swipe data-carnet-theme="${esc(t.theme || "neutre")}"><span class="trip-band"></span><div class="trip-top"><span class="pill ${t._role === "owner" ? "p-ok" : "p-mut"}">${roleName(t._role)}</span>${t.template === "sur_mesure" ? '<span class="pill p-mut">Sur mesure</span>' : ""}</div><h2>${esc(t.title)}</h2><p class="small muted">${t.start_date ? `${fDY(t.start_date)} → ${fDY(t.end_date)}` : "Dates à définir"}</p>${t.start_date && daysBetween(today(), t.start_date) > 0 ? `<p class="small"><b>J-${daysBetween(today(), t.start_date)}</b></p>` : ""}<button type="button" hidden data-del-trip="${t.id}" aria-label="${t._role === "owner" ? "Supprimer" : "Quitter"} ${esc(t.title)}"></button></a>`;
+    const card = t => `<a class="trip-card" href="#/t/${t.id}" data-swipe data-carnet-theme="${esc(t.theme || "neutre")}"><span class="trip-band"></span><div class="trip-top"><span class="pill ${t._role === "owner" ? "p-ok" : "p-mut"}">${roleName(t._role)}</span>${t.template === "sur_mesure" ? '<span class="pill p-mut">Sur mesure</span>' : ""}${t._req ? `<span class="pill p-warn">${t._req} demande${t._req > 1 ? "s" : ""}</span>` : ""}</div><h2>${esc(t.title)}</h2><p class="small muted">${t.start_date ? `${fDY(t.start_date)} → ${fDY(t.end_date)}` : "Dates à définir"}</p>${t.start_date && daysBetween(today(), t.start_date) > 0 ? `<p class="small"><b>J-${daysBetween(today(), t.start_date)}</b></p>` : ""}<button type="button" hidden data-del-trip="${t.id}" aria-label="${t._role === "owner" ? "Supprimer" : "Quitter"} ${esc(t.title)}"></button></a>`;
     return `<div class="shell-top"><div class="auth-brand"><span class="logo">${ic("book")}</span><b>My Travel Book</b></div><span class="spacer"></span>${Theme.button()}<button class="btn ghost" data-act="sos-local" aria-label="Mode urgence">${ic("sos")}<span class="hide-s">Urgence</span></button><button class="btn" data-act="account">${ic("users")}<span class="hide-s">${esc(name)}</span></button></div>
     <main class="page list-page">${!navigator.onLine ? `<div class="alert warn"><div><b>Hors ligne</b>Carnets déjà ouverts sur cet appareil.</div></div>` : ""}
-      <div class="ph"><div><h1>Mes carnets</h1><p>Privés par défaut. Partage un carnet depuis sa rubrique Partage.</p></div>${navigator.onLine ? `<button class="btn pri" data-act="new-trip">${ic("plus")}Nouveau carnet</button>` : ""}</div>
+      <div class="ph"><div><h1>Mes carnets</h1><p>Privés par défaut. Partage un carnet depuis sa rubrique Partage.</p></div><div class="row">${navigator.onLine ? `<button class="btn" data-act="discover">${ic("users")}Découvrir</button><button class="btn pri" data-act="new-trip">${ic("plus")}Nouveau carnet</button>` : ""}</div></div>
       ${Prompts.view()}
       ${App.trips.length ? `<p class="small muted swipe-tip">Sur téléphone : glisse un carnet vers la gauche pour le supprimer.</p>` : ""}
       <div class="grid g3">${App.trips.map(card).join("") || '<div class="card"><p class="small muted" style="margin:0">Aucun carnet pour l\'instant.</p></div>'}</div>
+      ${Community.followedHtml()}
       ${App.trips.some(t => t._role === "owner") ? `<details class="card"><summary class="small"><b>Gérer un carnet</b> (renommer, dates, thème, supprimer)</summary><div class="stack" style="margin-top:10px">${App.trips.filter(t => t._role === "owner").map(t => `<div class="row"><span style="flex:1">${esc(t.title)}</span><button class="btn sm" data-act="edit-trip" data-id="${t.id}">${ic("edit")}Modifier</button><button class="btn sm danger" data-act="del-trip" data-id="${t.id}">${ic("del")}Supprimer</button></div>`).join("")}</div></details>` : ""}
     </main>`;
   },
@@ -309,13 +344,13 @@ const App = {
     const t = App.cur;
     return `<div class="app" data-carnet-theme="${esc(t.theme || "neutre")}">
       <aside class="side" aria-label="Navigation du carnet">
-        <a class="btn ghost sm" href="#/">${ic("back")}Mes carnets</a>
+        <a class="btn ghost sm" href="${t._guest ? "#/decouvrir" : "#/"}">${ic("back")}${t._guest ? "Découvrir" : "Mes carnets"}</a>
         <div class="brand"><span class="logo">${ic("book")}</span><div><b>${esc(t.title)}</b><small>${t.start_date ? `${fD(t.start_date)} → ${fD(t.end_date)}` : roleName(App.member.role)}</small></div></div>
         <nav id="nav"></nav>
-        <div class="sync"><div id="sync-state"><span class="dot"></span>Chargement…</div>${t.template === "standard" && App.canWrite("expenses") ? `<label class="btn sm ghost">Importer une sauvegarde<input type="file" accept=".json,application/json" data-bak hidden></label><button class="btn sm ghost" data-act="export">Exporter (.json)</button>` : `${t.template === "sur_mesure" && App.member && App.member.role === "owner" ? `<label class="btn sm ghost">Mettre à jour le carnet (.html)<input type="file" accept=".html,text/html" data-mod hidden></label>` : ""}<button class="btn sm ghost" data-act="export">Exporter (.json)</button>`}</div>
+        <div class="sync"><div id="sync-state"><span class="dot"></span>Chargement…</div>${t._guest ? "" : t.template === "standard" && App.canWrite("expenses") ? `<label class="btn sm ghost">Importer une sauvegarde<input type="file" accept=".json,application/json" data-bak hidden></label><button class="btn sm ghost" data-act="export">Exporter (.json)</button>` : `${t.template === "sur_mesure" && App.member && App.member.role === "owner" ? `<label class="btn sm ghost">Mettre à jour le carnet (.html)<input type="file" accept=".html,text/html" data-mod hidden></label>` : ""}<button class="btn sm ghost" data-act="export">Exporter (.json)</button>`}</div>
       </aside>
       <div class="main">
-        <header class="top"><button class="btn menu-btn" data-act="menu" aria-label="Ouvrir le menu">${ic("menu")}</button><b class="top-title">${esc(t.title)}</b><span class="spacer"></span>${Theme.button()}<button class="btn sos-btn" data-act="go-sos">${ic("sos")}Urgence</button></header>
+        <header class="top"><button class="btn menu-btn" data-act="menu" aria-label="Ouvrir le menu">${ic("menu")}</button><b class="top-title">${esc(t.title)}</b><span class="spacer"></span>${Theme.button()}${t._guest ? "" : `<button class="btn sos-btn" data-act="go-sos">${ic("sos")}Urgence</button>`}</header>
         <div id="ro-banner" class="ro-banner" hidden></div>
         <main class="page" id="page"></main>
         <div id="frame-wrap" class="frame-wrap" hidden></div>
@@ -373,6 +408,7 @@ const App = {
         { k: "theme", l: "Thème du carnet", t: "select", full: true, o: THEMES.map(x => [x[0], x[1]]) }], Object.assign({ theme: "neutre" }, t), async v => {
         if (v.start_date && v.end_date && v.end_date < v.start_date) throw new Error("La fin est avant le début.");
         await Backend.Trips.update(t.id, { title: v.title, start_date: v.start_date || null, end_date: v.end_date || null, theme: v.theme });
+        Community.syncPublic(Object.assign({}, t, { title: v.title, start_date: v.start_date || null, end_date: v.end_date || null, theme: v.theme })).catch(() => {});
         await App.loadTrips(); App.route();
       }, () => App.deleteTrip(t));
     },
@@ -437,6 +473,7 @@ function validateBackup(d, defaults) {
   return out;
 }
 
+Object.assign(App.actions, COMMUNITY_ACTIONS);
 window.addEventListener("message", e => App.onFrameMessage(e));
 document.addEventListener("click", e => { const b = e.target.closest("[data-del-trip]"); if (!b) return; e.preventDefault(); e.stopPropagation(); App.deleteTrip(App.trips.find(x => x.id === b.dataset.delTrip)); }, true);
 document.addEventListener("focusout", () => setTimeout(() => { if (App.pendingRender && !$(".modal-bg") && !(document.activeElement && /TEXTAREA|INPUT/.test(document.activeElement.tagName))) App.render(); }, 50));

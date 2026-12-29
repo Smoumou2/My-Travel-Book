@@ -7,6 +7,7 @@ const Backend = (() => {
   const now = () => firebase.firestore.FieldValue.serverTimestamp();
   const lower = s => String(s || "").trim().toLowerCase();
   const trips = () => db.collection("trips");
+  const pubs = () => db.collection("public"), links = () => db.collection("joinlinks"), users = () => db.collection("users");
   const fail = (e) => { const err = new Error(e && e.message || String(e)); err.code = e && e.code; throw err; };
 
   function init() {
@@ -65,7 +66,8 @@ const Backend = (() => {
     async remove(id, memberIds) {
       const ref = trips().doc(id);
       const wipe = async sub => { try { const s = await ref.collection(sub).get(); await Promise.all(s.docs.map(d => d.ref.delete().catch(() => {}))); } catch (e) { /* sous-collection illisible : ignorée */ } };
-      await Promise.all(["sections", "invites", "module"].map(wipe));
+      await Promise.all([pubs().doc(id).delete().catch(() => {}), links().doc(id).delete().catch(() => {})]);
+      await Promise.all(["sections", "invites", "module", "requests"].map(wipe));
       // Fiches d'urgence : personnelles, donc illisibles même pour le propriétaire. On les supprime par identifiant de membre.
       await Promise.all((memberIds || []).map(u => ref.collection("sos").doc(u).delete().catch(() => {})));
       try { const v = await ref.collection("vault").get(); for (const d of v.docs) { const c = await d.ref.collection("chunks").get().catch(() => ({ docs: [] })); await Promise.all(c.docs.map(x => x.ref.delete().catch(() => {}))); await d.ref.delete().catch(() => {}); } } catch (e) {}
@@ -157,5 +159,37 @@ const Backend = (() => {
     }
   };
 
-  return { init, Auth, Trips, Sections, Invites, Members, Sos, Module, get ready() { return !!fb; } };
+  /* Fiche publique (vitrine « Découvrir ») : aucune donnée privée, seulement le titre et les rubriques ouvertes. */
+  const Public = {
+    async list() { const s = await pubs().orderBy("updated_at", "desc").limit(60).get(); return s.docs.map(d => Object.assign({ id: d.id }, d.data())); },
+    async get(id) { const s = await pubs().doc(id).get(); return s.exists ? Object.assign({ id }, s.data()) : null; },
+    set: (id, d) => pubs().doc(id).set(d),
+    remove: id => pubs().doc(id).delete()
+  };
+  /* Lien d'invitation : il est actif tant que le document existe. */
+  const Links = {
+    async get(id) { const s = await links().doc(id).get(); return s.exists ? Object.assign({ id }, s.data()) : null; },
+    open: (id, d) => links().doc(id).set(d),
+    close: id => links().doc(id).delete()
+  };
+  const Requests = {
+    ref: (t, u) => trips().doc(t).collection("requests").doc(u),
+    async mine(t, u) { try { const s = await Requests.ref(t, u).get(); return s.exists ? s.data() : null; } catch (e) { return null; } },
+    create: (t, u, d) => Requests.ref(t, u).set(d),
+    async list(t) { const s = await trips().doc(t).collection("requests").get(); return s.docs.map(d => d.data()).sort((a, b) => a.created_at - b.created_at); },
+    remove: (t, u) => Requests.ref(t, u).delete(),
+    /* Acceptation : ajout du membre et suppression de la demande en une seule opération. */
+    async accept(t, r, role, cats) {
+      const b = db.batch();
+      b.update(trips().doc(t), { ["members." + r.uid]: { role, cats, name: String(r.name || r.email.split("@")[0]).slice(0, 80), email: r.email }, memberIds: firebase.firestore.FieldValue.arrayUnion(r.uid) });
+      b.delete(Requests.ref(t, r.uid));
+      await b.commit();
+    }
+  };
+  const Follows = {
+    async get(u) { try { const s = await users().doc(u).get(); return s.exists ? (s.data().follows || []) : []; } catch (e) { return []; } },
+    set: (u, list) => users().doc(u).set({ follows: [...new Set(list)].slice(0, 100) })
+  };
+
+  return { init, Public, Links, Requests, Follows, Auth, Trips, Sections, Invites, Members, Sos, Module, get ready() { return !!fb; } };
 })();
